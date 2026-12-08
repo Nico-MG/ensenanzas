@@ -1,5 +1,13 @@
 export type SlideAlignment = 'left' | 'center' | 'right'
-export type SlideLayout = 'single' | 'text-left-quotes-right' | 'quotes-left-text-right'
+export type SlideLayout =
+  | 'single'
+  | 'text-left-quotes-right'
+  | 'quotes-left-text-right'
+  | 'two-columns'
+  | 'highlighted'
+  | 'concept'
+  | 'verse'
+  | 'question-answer'
 
 export interface SlideCustomization {
   background: string
@@ -14,6 +22,11 @@ export interface Teaching {
   content: string
   themeId: string
   slideCustomizations: Record<string, SlideCustomization>
+  presentationHeader?: string
+  slideStartTimes?: Record<string, number | null>
+  includeAllSlideText?: boolean
+  importedSlideImageKeys?: string[]
+  importedSlideSize?: { width: number; height: number }
   bibleReferences: BibleReference[]
   createdAt: string
   updatedAt: string

@@ -3,6 +3,7 @@ import type { SlideCustomization, SlideLayout, Teaching } from '@/features/libra
 import { getTheme } from '@/features/designer/themes'
 import { processTeachingContent } from '@/features/editor/slideProcessor'
 import { filenameFor } from './filename'
+import { getImportedSlideImage } from '@/features/library/importedSlideImages'
 
 const SLIDE_WIDTH = 13.333
 const SIDE_MARGIN = 0.85
@@ -43,6 +44,9 @@ export interface ExportSlide {
   id: string
   sourceId: string
   title: string
+  imageAssetKey?: string
+  startTimeSeconds?: number | null
+  fontSize: number
   showTitle: boolean
   layout: SlideLayout
   kind: 'title' | 'content'
@@ -53,15 +57,42 @@ function colorValue(value: string, fallback: string): string {
   return /^#[\da-f]{6}$/i.test(value) ? value.slice(1).toUpperCase() : fallback.slice(1).toUpperCase()
 }
 
+function interpolateHexColor(start: string, end: string, amount: number): string {
+  const startChannels = start.match(/[a-f\d]{2}/gi)?.map((channel) => Number.parseInt(channel, 16))
+  const endChannels = end.match(/[a-f\d]{2}/gi)?.map((channel) => Number.parseInt(channel, 16))
+  if (!startChannels || !endChannels || startChannels.length !== 3 || endChannels.length !== 3) {
+    return start.slice(1).toUpperCase()
+  }
+  return startChannels
+    .map((channel, index) => Math.round(channel + ((endChannels[index] - channel) * amount)).toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase()
+}
+
 function addThemeDecoration(
   slide: PptxGenJS.Slide,
   pptx: PptxGenJS,
   theme: ReturnType<typeof getTheme>,
+  background: string,
 ) {
   const accent = colorValue(theme.accentColor, '#1D4ED8')
   const rect = pptx.ShapeType.rect
 
-  if (theme.decoration === 'side-stripe') {
+  if (theme.decoration === 'blue-gradient' && background === colorValue(theme.background, '#2385A8')) {
+    const bands = 36
+    for (let index = 0; index < bands; index += 1) {
+      const progress = index / (bands - 1)
+      const color = interpolateHexColor('#51B8D2', '#1F739B', progress)
+      slide.addShape(rect, {
+        x: 0,
+        y: (7.5 * index) / bands,
+        w: SLIDE_WIDTH,
+        h: 7.5 / bands + 0.01,
+        line: { color, transparency: 100 },
+        fill: { color },
+      })
+    }
+  } else if (theme.decoration === 'side-stripe') {
     slide.addShape(rect, {
       x: 0,
       y: 0,
@@ -268,6 +299,49 @@ function fontSizeToFit(
   return minimum
 }
 
+function fitFontSizeToContent(
+  blocks: Element[],
+  requestedSize: number,
+  availableHeight: number,
+): number {
+  function estimatedHeight(fontSize: number): number {
+    let height = 0
+    for (const block of blocks) {
+      const isList = block.tagName === 'UL' || block.tagName === 'OL'
+      const items = isList ? Array.from(block.querySelectorAll(':scope > li')) : [block]
+      const quoted = block.tagName === 'BLOCKQUOTE'
+
+      for (const item of items) {
+        const clone = item.cloneNode(true) as HTMLElement
+        clone.querySelectorAll('img').forEach((image) => image.remove())
+        const runs = collectRuns(clone)
+        const verseParts = quoted ? splitBibleVerses(runs) : null
+        const parts = verseParts ?? [runs]
+        for (const part of parts) {
+          const text = textContent(part)
+          if (text) height += estimateHeight(text, quoted ? fontSize * 0.94 : fontSize) + 0.18
+        }
+      }
+
+      const images = (block.tagName === 'IMG' ? 1 : 0) + block.querySelectorAll('img').length
+      height += images * 2.45
+    }
+    return height
+  }
+
+  if (estimatedHeight(requestedSize) <= availableHeight) return requestedSize
+  let minimum = 8
+  let maximum = requestedSize
+  if (estimatedHeight(minimum) > availableHeight) return minimum
+
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const candidate = (minimum + maximum) / 2
+    if (estimatedHeight(candidate) <= availableHeight) minimum = candidate
+    else maximum = candidate
+  }
+  return minimum
+}
+
 function imageToDataUrl(source: string): Promise<string> {
   if (source.startsWith('data:image/png;') || source.startsWith('data:image/jpeg;') || source.startsWith('data:image/gif;')) {
     return Promise.resolve(source)
@@ -306,39 +380,91 @@ function imageToDataUrl(source: string): Promise<string> {
     }))
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('No se pudo preparar una imagen para PowerPoint.'))
+    }
+    reader.onerror = () => reject(new Error('No se pudo leer una imagen para PowerPoint.'))
+    reader.readAsDataURL(blob)
+  })
+}
+
 export function buildExportSlides(
-  teaching: Pick<Teaching, 'title' | 'content' | 'slideCustomizations'>,
+  teaching: Pick<Teaching, 'title' | 'content' | 'slideCustomizations'>
+    & Partial<Pick<Teaching, 'slideStartTimes' | 'includeAllSlideText' | 'importedSlideImageKeys'>>,
 ): ExportSlide[] {
   const customizations = teaching.slideCustomizations ?? {}
   const result: ExportSlide[] = []
+
+  if (teaching.importedSlideImageKeys?.length) {
+    return teaching.importedSlideImageKeys.map((imageAssetKey, index) => {
+      const id = `imported-slide-${index + 1}`
+      const startTimeSeconds = teaching.slideStartTimes?.[id]
+      return {
+        id,
+        sourceId: id,
+        title: `Diapositiva ${index + 1}`,
+        imageAssetKey,
+        ...(startTimeSeconds !== undefined ? { startTimeSeconds } : {}),
+        fontSize: 21,
+        showTitle: false,
+        layout: customizations[id]?.layout ?? 'single',
+        kind: 'content',
+        blocks: [],
+      }
+    })
+  }
 
   for (const sourceSlide of processTeachingContent(teaching.content)) {
     const customization = customizations[sourceSlide.id]
     const fontScale = Number.isFinite(customization?.fontScale)
       ? Math.min(1.3, Math.max(0.8, customization.fontScale))
       : 1
-    const fontSize = Math.min(30, Math.max(14, 21 * fontScale))
+    let fontSize = Math.min(30, Math.max(14, 21 * fontScale))
     const initialY = sourceSlide.kind === 'title' ? 4.0 : BODY_TOP
+    const contentRoot = document.createElement('div')
+    contentRoot.innerHTML = sourceSlide.blocks.join('')
+    if (teaching.includeAllSlideText) {
+      fontSize = fitFontSizeToContent(
+        Array.from(contentRoot.children),
+        fontSize,
+        BODY_BOTTOM - initialY,
+      )
+    }
     let y = initialY
     let leftY = initialY
     let rightY = initialY
     let continuation = 0
 
     function columnFor(quoted: boolean, slideLayout = current.layout): SlideColumn | undefined {
-      if (slideLayout === 'single') return undefined
+      if (slideLayout === 'single' || slideLayout === 'highlighted' || slideLayout === 'concept' || slideLayout === 'verse' || slideLayout === 'question-answer') {
+        return undefined
+      }
       if (slideLayout === 'text-left-quotes-right') return quoted ? 'right' : 'left'
-      return quoted ? 'left' : 'right'
+      if (slideLayout === 'quotes-left-text-right') return quoted ? 'left' : 'right'
+      if (slideLayout === 'two-columns') return leftY <= rightY ? 'left' : 'right'
+      return undefined
     }
 
     function newSlide(isContinuation: boolean): ExportSlide {
       const id = isContinuation ? `${sourceSlide.id}-continuation-${continuation}` : sourceSlide.id
+      const startTimeSeconds = teaching.slideStartTimes
+        ? Object.prototype.hasOwnProperty.call(teaching.slideStartTimes, id)
+          ? teaching.slideStartTimes[id]
+          : teaching.slideStartTimes[sourceSlide.id]
+        : undefined
       return {
         id,
         sourceId: sourceSlide.id,
-        title: isContinuation ? '' : sourceSlide.title || teaching.title,
-        showTitle: !isContinuation,
+        title: isContinuation ? '' : sourceSlide.title,
+        ...(startTimeSeconds !== undefined ? { startTimeSeconds } : {}),
+        fontSize,
+        showTitle: !isContinuation && Boolean(sourceSlide.title),
         layout: customizations[id]?.layout
-          ?? (id === sourceSlide.id ? customization?.layout : undefined)
+          ?? customization?.layout
           ?? 'single',
         kind: isContinuation ? 'content' : sourceSlide.kind,
         blocks: [],
@@ -372,9 +498,6 @@ export function buildExportSlides(
       rightY = BODY_TOP
     }
 
-    const contentRoot = document.createElement('div')
-    contentRoot.innerHTML = sourceSlide.blocks.join('')
-
     for (const block of Array.from(contentRoot.children)) {
       const images = [
         ...(block.tagName === 'IMG' ? [block as HTMLImageElement] : []),
@@ -393,7 +516,9 @@ export function buildExportSlides(
           const allRuns = collectRuns(itemNode)
           const runs = quoted
             ? allRuns
-            : allRuns.filter((run) => run.options?.bold === true)
+            : teaching.includeAllSlideText
+              ? allRuns
+              : allRuns.filter((run) => run.options?.bold === true)
           const itemText = textContent(runs)
           if (!itemText) continue
           const blockFontSize = quoted ? fontSize * 0.94 : fontSize
@@ -556,6 +681,25 @@ export async function exportTeachingAsPptx(teaching: Teaching): Promise<void> {
   const { default: PptxGenJSRuntime } = await import('pptxgenjs')
   const pptx = new PptxGenJSRuntime()
   pptx.layout = 'LAYOUT_WIDE'
+  let outputSlideWidth = SLIDE_WIDTH
+  let outputSlideHeight = 7.5
+  const importedSlideSize = teaching.importedSlideSize
+  if (
+    teaching.importedSlideImageKeys?.length &&
+    importedSlideSize &&
+    Number.isFinite(importedSlideSize.width) &&
+    Number.isFinite(importedSlideSize.height) &&
+    importedSlideSize.width > 0 &&
+    importedSlideSize.height > 0
+  ) {
+    outputSlideHeight = outputSlideWidth * (importedSlideSize.height / importedSlideSize.width)
+    pptx.defineLayout({
+      name: 'IMPORTED_SLIDES',
+      width: outputSlideWidth,
+      height: outputSlideHeight,
+    })
+    pptx.layout = 'IMPORTED_SLIDES'
+  }
   pptx.author = 'EnseñaPPT'
   pptx.subject = 'Enseñanza bíblica'
   pptx.title = teaching.title
@@ -572,6 +716,7 @@ export async function exportTeachingAsPptx(teaching: Teaching): Promise<void> {
     sourceId: string,
     slideId: string,
     title: string,
+    startTimeSeconds: number | null | undefined,
     kind: 'title' | 'content',
     showTitle: boolean,
     layout: SlideLayout,
@@ -593,9 +738,16 @@ export async function exportTeachingAsPptx(teaching: Teaching): Promise<void> {
     const fontFace = theme.fontFamily.split(',')[0]
 
     slide.background = { color: background }
-    addThemeDecoration(slide, pptx, theme)
+    addThemeDecoration(slide, pptx, theme, background)
+    if (startTimeSeconds !== undefined) {
+      slide.addNotes(
+        startTimeSeconds === null
+          ? 'Fuera del audio; duración predeterminada: 5 segundos.'
+          : `Inicio en el audio: ${String(Math.floor(startTimeSeconds / 60)).padStart(2, '0')}:${String(startTimeSeconds % 60).padStart(2, '0')}.`,
+      )
+    }
     if (showTitle) {
-      slide.addText(title || teaching.title, {
+      slide.addText(title, {
         x: 0.95,
         y: kind === 'title' ? 2.45 : 0.55,
         w: SLIDE_WIDTH - 1.8,
@@ -624,14 +776,39 @@ export async function exportTeachingAsPptx(teaching: Teaching): Promise<void> {
       alignment: textAlignment,
       accent,
       sourceId,
+      surface: colorValue(theme.surface, '#FFFFFF'),
+      hasContentBlock: false,
     }
   }
 
   for (const exportSlide of exportSlides) {
+    if (exportSlide.imageAssetKey) {
+      const image = await getImportedSlideImage(exportSlide.imageAssetKey)
+      const slide = pptx.addSlide()
+      slide.background = { color: 'FFFFFF' }
+      if (exportSlide.startTimeSeconds !== undefined) {
+        slide.addNotes(
+          exportSlide.startTimeSeconds === null
+            ? 'Fuera del audio; duración predeterminada: 5 segundos.'
+            : `Inicio en el audio: ${String(Math.floor(exportSlide.startTimeSeconds / 60)).padStart(2, '0')}:${String(exportSlide.startTimeSeconds % 60).padStart(2, '0')}.`,
+        )
+      }
+      slide.addImage({
+        data: await blobToDataUrl(image),
+        x: 0,
+        y: 0,
+        w: outputSlideWidth,
+        h: outputSlideHeight,
+        sizing: { type: 'contain', w: outputSlideWidth, h: outputSlideHeight },
+      })
+      continue
+    }
+
     const active = addDesignedSlide(
       exportSlide.sourceId,
       exportSlide.id,
       exportSlide.title,
+      exportSlide.startTimeSeconds,
       exportSlide.kind,
       exportSlide.showTitle,
       exportSlide.layout,
@@ -688,13 +865,30 @@ export async function exportTeachingAsPptx(teaching: Teaching): Promise<void> {
           ? SIDE_MARGIN + COLUMN_WIDTH + COLUMN_GAP
           : SIDE_MARGIN
       const blockWidth = block.column ? COLUMN_WIDTH : SLIDE_WIDTH - SIDE_MARGIN * 2
-      const quoteInset = block.quoted ? 0.22 : 0
+      const isConceptHeading = active.layout === 'concept' && !active.hasContentBlock
+      const isHighlighted = active.layout === 'highlighted'
+      const isVerseCard = active.layout === 'verse' && block.quoted
+      const isQuestion = active.layout === 'question-answer'
+        && (/^\d+[.)]\s/.test(`${block.prefix}${plain}`) || plain.includes('¿') || plain.includes('?'))
+      const isAnswer = active.layout === 'question-answer' && /^respuesta\s*:/i.test(plain)
+      const isCard = isConceptHeading || isHighlighted || isVerseCard || isQuestion
+      const centeredCard = isConceptHeading || isHighlighted || isVerseCard
+      const quoteInset = (block.quoted && !isVerseCard) || isAnswer ? 0.22 : 0
       const height = Math.min(
         estimateHeight(`${block.prefix}${plain}`, fontSize, widthScale),
         Math.max(0.35, BODY_BOTTOM - blockY),
       )
 
-      if (block.quoted) {
+      if (isCard) {
+        active.slide.addShape(pptx.ShapeType.rect, {
+          x: blockX,
+          y: blockY,
+          w: blockWidth,
+          h: Math.min(BODY_BOTTOM - blockY, height + 0.14),
+          line: { color: active.surface, transparency: 100 },
+          fill: { color: active.surface },
+        })
+      } else if (block.quoted || isAnswer) {
         active.slide.addShape(pptx.ShapeType.rect, {
           x: blockX,
           y: blockY + 0.03,
@@ -711,23 +905,31 @@ export async function exportTeachingAsPptx(teaching: Teaching): Promise<void> {
             options: { ...run.options, italic: true },
           }))
         : textRuns
-      active.slide.addText(formattedRuns, {
-        x: blockX + quoteInset,
-        y: blockY,
-        w: blockWidth - quoteInset,
+      const emphasisRuns = isHighlighted || isConceptHeading || isQuestion
+        ? formattedRuns.map((run) => ({
+            ...run,
+            options: { ...run.options, bold: true },
+          }))
+        : formattedRuns
+      active.slide.addText(emphasisRuns, {
+        x: blockX + quoteInset + (isCard ? 0.16 : 0),
+        y: blockY + (isCard ? 0.07 : 0),
+        w: blockWidth - quoteInset - (isCard ? 0.32 : 0),
         h: height,
         fontFace: active.fontFace,
-        fontSize,
+        fontSize: fontSize * (isVerseCard ? 1.08 : 1),
         color: active.textColor,
-        align: active.alignment,
+        align: centeredCard ? 'center' : active.alignment,
         valign: 'top',
         margin: 0,
         fit: 'shrink',
         paraSpaceAfter: 0,
       })
-      if (block.column === 'left') active.leftY += height + 0.18
-      else if (block.column === 'right') active.rightY += height + 0.18
-      else active.y += height + 0.18
+      active.hasContentBlock = true
+      const verticalGap = isCard ? 0.3 : 0.18
+      if (block.column === 'left') active.leftY += height + verticalGap
+      else if (block.column === 'right') active.rightY += height + verticalGap
+      else active.y += height + verticalGap
     }
   }
 

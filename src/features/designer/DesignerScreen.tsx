@@ -74,7 +74,9 @@ export function DesignerScreen({
               >
                 <div className="h-1.5 w-10 rounded" style={{ background: theme.accentColor }} />
                 <p className="mt-5 text-lg font-bold">La fe que transforma</p>
-                <p className="mt-2 text-xs" style={{ color: theme.textColor }}>Contenido de ejemplo</p>
+                <div className="mt-3 rounded-md px-3 py-2 text-xs" style={{ background: theme.surface, color: theme.textColor }}>
+                  Contenido de ejemplo
+                </div>
               </div>
               <div className="mt-4 flex items-center justify-between">
                 <div>

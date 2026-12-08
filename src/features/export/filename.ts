@@ -1,4 +1,4 @@
-export function filenameFor(title: string, extension: 'docx' | 'pptx'): string {
+export function filenameFor(title: string, extension: 'docx' | 'mp4' | 'pptx'): string {
   const safeName = title
     .normalize('NFC')
     .replace(/[<>:"/\\|?*]/g, '-')

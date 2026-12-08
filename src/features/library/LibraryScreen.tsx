@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { TeachingCard } from './TeachingCard'
 import type { Teaching } from './types'
 
 interface LibraryScreenProps {
   teachings: Teaching[]
   onCreate: (title: string) => void
+  onImport: (file: File) => Promise<void>
   onOpen: (teaching: Teaching) => void
   onDuplicate: (teaching: Teaching) => void
   onDelete: (teaching: Teaching) => void
@@ -13,6 +14,7 @@ interface LibraryScreenProps {
 export function LibraryScreen({
   teachings,
   onCreate,
+  onImport,
   onOpen,
   onDuplicate,
   onDelete,
@@ -20,6 +22,9 @@ export function LibraryScreen({
   const [search, setSearch] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
   const [title, setTitle] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [importError, setImportError] = useState('')
+  const importInput = useRef<HTMLInputElement>(null)
 
   const filteredTeachings = teachings.filter((teaching) =>
     teaching.title.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')),
@@ -36,6 +41,19 @@ export function LibraryScreen({
     setCreateOpen(false)
   }
 
+  async function handleImport(file: File) {
+    setImporting(true)
+    setImportError('')
+    try {
+      await onImport(file)
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : 'No se pudo importar el documento.')
+    } finally {
+      setImporting(false)
+      if (importInput.current) importInput.current.value = ''
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-6xl px-6 py-8 lg:px-10 lg:py-10">
       <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
@@ -43,17 +61,40 @@ export function LibraryScreen({
           <p className="text-sm font-semibold text-blue-700">Biblioteca</p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight text-slate-950">Mis enseñanzas</h1>
         </div>
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800"
-        >
-          <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          Nueva enseñanza
-        </button>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            ref={importInput}
+            type="file"
+            accept=".docx,.pptx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            className="sr-only"
+            aria-label="Seleccionar documento DOCX o presentación PPTX"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file) void handleImport(file)
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => importInput.current?.click()}
+            disabled={importing}
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-60"
+          >
+            {importing ? 'Importando...' : 'Importar DOCX o PPTX'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800"
+          >
+            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            Nueva enseñanza
+          </button>
+        </div>
       </div>
+
+      {importError && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{importError}</p>}
 
       <div className="mt-8">
         <label className="relative block max-w-md">
