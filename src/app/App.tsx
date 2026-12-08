@@ -5,6 +5,8 @@ import type { Teaching } from '@/features/library/types'
 import { EditorScreen } from '@/features/editor/EditorScreen'
 import { DesignerScreen } from '@/features/designer/DesignerScreen'
 import { ExportScreen } from '@/features/export/ExportScreen'
+import { importTimedTeachingDocx } from '@/features/library/docxImporter'
+import { deleteImportedSlideImages } from '@/features/library/importedSlideImages'
 
 type Screen = 'library' | 'editor' | 'designer' | 'export'
 
@@ -28,6 +30,7 @@ function App() {
   const [teachings, setTeachings] = useState<Teaching[]>(loadTeachings)
   const [screen, setScreen] = useState<Screen>(getScreen)
   const [activeTeachingId, setActiveTeachingId] = useState<string | null>(getActiveTeachingId)
+  const [audioFilesByTeaching, setAudioFilesByTeaching] = useState<Record<string, File | undefined>>({})
 
   useEffect(() => {
     function syncRoute() {
@@ -69,6 +72,41 @@ function App() {
     navigate('editor', teaching.id)
   }
 
+  async function importTeaching(file: File) {
+    const teachingId = createId()
+    const extension = file.name.split('.').pop()?.toLowerCase()
+    const imported = extension === 'pptx'
+      ? await import('@/features/library/pptxImporter').then(({ importPptxAsImages }) => importPptxAsImages(file))
+      : extension === 'docx'
+        ? await importTimedTeachingDocx(file)
+        : (() => {
+            throw new Error('Selecciona un documento DOCX o una presentación PPTX.')
+          })()
+    const now = new Date().toISOString()
+    const title = file.name.replace(/\.(docx|pptx)$/i, '').replace(/[_-]+/g, ' ').trim()
+    const teaching: Teaching = {
+      id: teachingId,
+      title: title || 'Enseñanza importada',
+      content: 'content' in imported ? imported.content : '',
+      themeId: 'azul',
+      slideCustomizations: {},
+      ...('presentationHeader' in imported ? {
+        presentationHeader: imported.presentationHeader,
+        slideStartTimes: imported.slideStartTimes,
+        includeAllSlideText: true,
+      } : {
+        importedSlideImageKeys: imported.slideImageKeys,
+        importedSlideSize: imported.slideSize,
+      }),
+      bibleReferences: [],
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    setTeachings((current) => [teaching, ...current])
+    navigate('editor', teaching.id)
+  }
+
   function duplicateTeaching(teaching: Teaching) {
     const now = new Date().toISOString()
     const duplicate: Teaching = {
@@ -82,11 +120,28 @@ function App() {
     setTeachings((current) => [duplicate, ...current])
   }
 
-  function deleteTeaching(teaching: Teaching) {
+  async function deleteTeaching(teaching: Teaching) {
     const confirmed = window.confirm(`¿Eliminar "${teaching.title}"? Esta acción no se puede deshacer.`)
     if (!confirmed) return
 
-    setTeachings((current) => current.filter((item) => item.id !== teaching.id))
+    const remaining = teachings.filter((item) => item.id !== teaching.id)
+    const remainingImageKeys = new Set(
+      remaining.flatMap((item) => item.importedSlideImageKeys ?? []),
+    )
+    const unusedImageKeys = (teaching.importedSlideImageKeys ?? [])
+      .filter((key) => !remainingImageKeys.has(key))
+    try {
+      await deleteImportedSlideImages(unusedImageKeys)
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'No se pudieron eliminar las imágenes importadas.')
+      return
+    }
+
+    setTeachings(remaining)
+    setAudioFilesByTeaching((current) => {
+      const { [teaching.id]: _removed, ...rest } = current
+      return rest
+    })
   }
 
   function updateTeaching(teachingId: string, changes: Partial<Teaching>) {
@@ -149,6 +204,7 @@ function App() {
           <LibraryScreen
             teachings={teachings}
             onCreate={createTeaching}
+            onImport={importTeaching}
             onOpen={(teaching) => navigate('editor', teaching.id)}
             onDuplicate={duplicateTeaching}
             onDelete={deleteTeaching}
@@ -159,6 +215,10 @@ function App() {
           activeTeaching ? (
             <EditorScreen
               teaching={activeTeaching}
+              audioFile={audioFilesByTeaching[activeTeaching.id] ?? null}
+              onAudioFileChange={(file) =>
+                setAudioFilesByTeaching((current) => ({ ...current, [activeTeaching.id]: file ?? undefined }))
+              }
               onChange={(changes) => updateTeaching(activeTeaching.id, changes)}
               onBack={() => navigate('library')}
             />
@@ -186,10 +246,26 @@ function App() {
           <ExportScreen
             teachings={teachings}
             initialTeachingId={activeTeachingId}
+            audioFilesByTeaching={audioFilesByTeaching}
+            onAudioFileChange={(teachingId, file) =>
+              setAudioFilesByTeaching((current) => ({ ...current, [teachingId]: file ?? undefined }))
+            }
             onBack={() => navigate('library')}
           />
         )}
       </main>
+      <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-slate-200 bg-white px-4 py-3 text-xs text-slate-500 lg:pl-60">
+        <a href="/LICENSE.txt" className="hover:text-blue-700">Licencia GPL-2.0-or-later</a>
+        <a href="/THIRD_PARTY_NOTICES.txt" className="hover:text-blue-700">Avisos de terceros</a>
+        <a
+          href="https://github.com/Nico-MG/ensenanzas"
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-blue-700"
+        >
+          Código fuente
+        </a>
+      </footer>
     </div>
   )
 }

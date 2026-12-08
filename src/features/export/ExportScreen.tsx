@@ -1,22 +1,33 @@
 import { useState } from 'react'
 import type { Teaching } from '@/features/library/types'
-import { getTheme } from '@/features/designer/themes'
+import { getTheme, getThemeBackgroundStyle } from '@/features/designer/themes'
 import { buildExportSlides, exportTeachingAsPptx } from './pptxGenerator'
 import { exportTeachingAsWord } from './wordGenerator'
+import { DEFAULT_UNTIMED_SLIDE_SECONDS, formatTimecode } from '@/features/slides/timing'
+import { VideoExportPanel } from '@/features/video/VideoExportPanel'
+import { useImportedSlideImage } from '@/features/library/importedSlideImages'
 
 interface ExportScreenProps {
   teachings: Teaching[]
   initialTeachingId: string | null
+  audioFilesByTeaching: Record<string, File | undefined>
+  onAudioFileChange: (teachingId: string, file: File | null) => void
   onBack: () => void
 }
 
-export function ExportScreen({ teachings, initialTeachingId, onBack }: ExportScreenProps) {
+export function ExportScreen({
+  teachings,
+  initialTeachingId,
+  audioFilesByTeaching,
+  onAudioFileChange,
+  onBack,
+}: ExportScreenProps) {
   const [selectedId, setSelectedId] = useState(
     initialTeachingId && teachings.some((item) => item.id === initialTeachingId)
       ? initialTeachingId
       : teachings[0]?.id ?? '',
   )
-  const [exporting, setExporting] = useState<'pptx' | 'docx' | null>(null)
+  const [exporting, setExporting] = useState<'pptx' | 'docx' | 'video' | null>(null)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const teaching = teachings.find((item) => item.id === selectedId)
@@ -59,7 +70,7 @@ export function ExportScreen({ teachings, initialTeachingId, onBack }: ExportScr
         <div>
           <p className="text-sm font-semibold text-blue-700">Presentación</p>
           <h1 className="mt-1 text-3xl font-bold text-slate-950">Exportar enseñanza</h1>
-          <p className="mt-2 text-sm text-slate-500">Descarga la enseñanza completa en Word y las diapositivas en PowerPoint.</p>
+          <p className="mt-2 text-sm text-slate-500">Descarga la presentación, el documento o un video.</p>
         </div>
         <button type="button" onClick={onBack} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50">
           Volver
@@ -77,6 +88,7 @@ export function ExportScreen({ teachings, initialTeachingId, onBack }: ExportScr
             <span className="mb-2 block text-sm font-semibold text-slate-700">Enseñanza</span>
             <select
               value={selectedId}
+              disabled={exporting !== null}
               onChange={(event) => {
                 setSelectedId(event.target.value)
                 setError('')
@@ -100,28 +112,58 @@ export function ExportScreen({ teachings, initialTeachingId, onBack }: ExportScr
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
                   {slides.map((slide, index) => {
                     const customization = teaching.slideCustomizations?.[slide.sourceId]
-                    const renderBlock = (block: (typeof slide.blocks)[number], blockIndex: number) => (
-                      <p key={`${block.column ?? 'single'}-${blockIndex}`}>
-                        {block.kind === 'image'
-                          ? `[Imagen${block.alt ? `: ${block.alt}` : ''}]`
-                          : `${block.prefix}${block.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}`}
-                      </p>
-                    )
+                    const firstTextBlock = slide.blocks.findIndex((block) => block.kind === 'text')
+                    const usesColumns = slide.layout === 'text-left-quotes-right'
+                      || slide.layout === 'quotes-left-text-right'
+                      || slide.layout === 'two-columns'
+                    const renderBlock = (block: (typeof slide.blocks)[number], blockIndex: number) => {
+                      const isConceptHeading = slide.layout === 'concept' && blockIndex === firstTextBlock
+                      const isHighlighted = slide.layout === 'highlighted'
+                      const isVerseCard = slide.layout === 'verse'
+                        && block.kind === 'text'
+                        && block.quoted
+                      const plainText = block.kind === 'text'
+                        ? `${block.prefix}${block.html.replace(/<[^>]+>/g, ' ')}`.replace(/\s+/g, ' ').trim()
+                        : ''
+                      const isQuestion = slide.layout === 'question-answer'
+                        && (/^\d+[.)]\s/.test(plainText) || plainText.includes('¿') || plainText.includes('?'))
+                      return (
+                        <p
+                          key={`${block.column ?? 'single'}-${blockIndex}`}
+                          style={isConceptHeading || isHighlighted || isVerseCard || isQuestion
+                            ? {
+                                background: theme.surface,
+                                padding: '4px 6px',
+                                textAlign: isQuestion ? 'left' : 'center',
+                                fontWeight: 700,
+                              }
+                            : undefined}
+                        >
+                          {block.kind === 'image'
+                            ? `[Imagen${block.alt ? `: ${block.alt}` : ''}]`
+                            : `${block.prefix}${block.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}`}
+                        </p>
+                      )
+                    }
 
                     return (
                       <article key={slide.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
                         <div
                           className="flex aspect-video flex-col justify-center p-6"
                           style={{
-                            background: customization?.background ?? theme.background,
+                            ...getThemeBackgroundStyle(theme, customization?.background ?? theme.background),
                             color: theme.titleColor,
                             fontFamily: theme.fontFamily,
                             textAlign: customization?.alignment ?? (slide.kind === 'title' ? 'center' : 'left'),
                           }}
                         >
-                          {slide.showTitle && <h3 className="text-lg font-bold">{slide.title || teaching.title}</h3>}
-                          {slide.blocks.length > 0 && (
-                            slide.layout === 'single' ? (
+                          {slide.imageAssetKey ? (
+                            <ExportSlideImage imageAssetKey={slide.imageAssetKey} />
+                          ) : (
+                            <>
+                              {slide.showTitle && <h3 className="text-lg font-bold">{slide.title}</h3>}
+                              {slide.blocks.length > 0 && (
+                            !usesColumns ? (
                               <div className="mt-3 line-clamp-3 text-xs" style={{ color: theme.textColor }}>
                                 {slide.blocks.map(renderBlock)}
                               </div>
@@ -136,9 +178,20 @@ export function ExportScreen({ teachings, initialTeachingId, onBack }: ExportScr
                                 ))}
                               </div>
                             )
+                              )}
+                            </>
                           )}
                         </div>
-                        <p className="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">Diapositiva {index + 1}</p>
+                        <p className="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">
+                          Diapositiva {index + 1}
+                          {slide.startTimeSeconds !== undefined && (
+                            <span className="ml-2">
+                              · {slide.startTimeSeconds === null
+                                ? `${DEFAULT_UNTIMED_SLIDE_SECONDS}s fuera del audio`
+                                : formatTimecode(slide.startTimeSeconds)}
+                            </span>
+                          )}
+                        </p>
                       </article>
                     )
                   })}
@@ -146,15 +199,8 @@ export function ExportScreen({ teachings, initialTeachingId, onBack }: ExportScr
               </section>
 
               <aside className="h-fit rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="font-semibold text-slate-900">Archivos editables</h2>
-                <ul className="mt-4 space-y-3 text-sm text-slate-600">
-                  <li className="flex gap-2"><span className="text-emerald-600">✓</span> Texto editable en PowerPoint</li>
-                  <li className="flex gap-2"><span className="text-emerald-600">✓</span> Fondos y formas editables</li>
-                  <li className="flex gap-2"><span className="text-emerald-600">✓</span> Imágenes incorporadas</li>
-                  <li className="flex gap-2"><span className="text-emerald-600">✓</span> Tema y personalización por diapositiva</li>
-                  <li className="flex gap-2"><span className="text-emerald-600">✓</span> Formato panorámico 16:9</li>
-                  <li className="flex gap-2"><span className="text-emerald-600">✓</span> Word conserva el texto y su formato</li>
-                </ul>
+                <h2 className="font-semibold text-slate-900">Descargas</h2>
+                <p className="mt-2 text-sm text-slate-600">PowerPoint editable · Word con texto y formato.</p>
 
                 {error && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
                 {success && <p role="status" className="mt-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">{success}</p>}
@@ -177,10 +223,29 @@ export function ExportScreen({ teachings, initialTeachingId, onBack }: ExportScr
                 </button>
                 <p className="mt-3 text-center text-xs text-slate-400">El contenido no se envía a un servidor.</p>
               </aside>
+              <VideoExportPanel
+                key={teaching.id}
+                teaching={teaching}
+                slides={slides}
+                audioFile={audioFilesByTeaching[teaching.id] ?? null}
+                onAudioFileChange={(file) => onAudioFileChange(teaching.id, file)}
+                busy={exporting !== null}
+                onBusyChange={(busy) => setExporting(busy ? 'video' : null)}
+              />
             </div>
           )}
         </>
       )}
     </div>
   )
+}
+
+function ExportSlideImage({ imageAssetKey }: { imageAssetKey: string }) {
+  const image = useImportedSlideImage(imageAssetKey)
+  if (image.error) {
+    return <p role="alert" className="text-xs text-red-700">{image.error}</p>
+  }
+  return image.url
+    ? <img src={image.url} alt="" className="h-full w-full object-contain" />
+    : <span className="text-xs text-slate-400">Cargando diapositiva…</span>
 }

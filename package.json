@@ -1,6 +1,7 @@
 {
   "name": "ensenappt",
   "private": true,
+  "license": "GPL-2.0-or-later",
   "version": "0.0.0",
   "type": "module",
   "scripts": {
@@ -10,11 +11,17 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "^1.4.0",
+    "@ffmpeg/core": "^0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
     "@tailwindcss/vite": "^4.3.5",
     "@tiptap/extension-image": "^3.35.0",
     "@tiptap/react": "^3.35.0",
     "@tiptap/starter-kit": "^3.35.0",
+    "@tiptap/suggestion": "^3.35.0",
     "docx": "^9.16.0",
+    "html-to-image": "^1.11.13",
+    "mammoth": "^1.13.1",
     "pptxgenjs": "4.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

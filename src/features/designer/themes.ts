@@ -8,7 +8,7 @@ export interface PresentationTheme {
   textColor: string
   accentColor: string
   fontFamily: string
-  decoration: 'plain' | 'side-stripe' | 'corner-orbs' | 'corner-bars' | 'frame'
+  decoration: 'plain' | 'side-stripe' | 'corner-orbs' | 'corner-bars' | 'frame' | 'blue-gradient'
 }
 
 export const themes: PresentationTheme[] = [
@@ -120,6 +120,18 @@ export const themes: PresentationTheme[] = [
     fontFamily: 'Trebuchet MS, sans-serif',
     decoration: 'corner-bars',
   },
+  {
+    id: 'claves-celestes',
+    name: 'Claves celestes',
+    description: 'Degradado azul, títulos blancos y paneles celestes para enseñanzas bíblicas.',
+    background: '#2385A8',
+    surface: '#C6E5F0',
+    titleColor: '#FFFFFF',
+    textColor: '#101820',
+    accentColor: '#FFFFFF',
+    fontFamily: 'Arial, sans-serif',
+    decoration: 'blue-gradient',
+  },
 ]
 
 export function getTheme(themeId: string): PresentationTheme {
@@ -133,7 +145,9 @@ export function getThemeBackgroundStyle(
   const accent = theme.accentColor
   let backgroundImage = 'none'
 
-  if (theme.decoration === 'side-stripe') {
+  if (theme.decoration === 'blue-gradient' && background === theme.background) {
+    backgroundImage = 'linear-gradient(180deg, #51B8D2 0%, #1F739B 100%)'
+  } else if (theme.decoration === 'side-stripe') {
     backgroundImage = `linear-gradient(90deg, ${accent} 0 1.2%, transparent 1.2%)`
   } else if (theme.decoration === 'corner-orbs') {
     backgroundImage = `radial-gradient(circle at 100% 0%, ${accent}38 0%, transparent 30%), radial-gradient(circle at 0% 100%, ${accent}24 0%, transparent 28%)`

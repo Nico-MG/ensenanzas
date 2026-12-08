@@ -33,10 +33,11 @@ function extractText(payload: unknown): string {
 
 export async function lookupBibleReference(
   reference: BibleReference,
+  signal?: AbortSignal,
 ): Promise<BibleLookupResult> {
   const passage = `${reference.book} ${reference.chapter}:${reference.verseStart}${reference.verseEnd ? `-${reference.verseEnd}` : ''}`
   const sourceUrl = `/api/bible/passage?ref=${encodeURIComponent(passage)}&version=RVR1960`
-  const response = await fetch(sourceUrl)
+  const response = await fetch(sourceUrl, { signal })
   if (!response.ok) {
     if (response.status === 503) {
       throw new Error('Configura APIBIBLIA_API_KEY en el .env local o en las variables de entorno de Netlify.')
