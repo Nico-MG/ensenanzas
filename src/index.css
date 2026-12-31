@@ -78,3 +78,10 @@ body {
 .preview-block blockquote {
   margin: 0;
 }
+
+.designer-text strong {
+  color: var(--designer-emphasis-color, inherit);
+  font-family: var(--designer-emphasis-font-family, inherit);
+  font-size: var(--designer-emphasis-font-size, inherit);
+  font-weight: var(--designer-emphasis-font-weight, 700);
+}

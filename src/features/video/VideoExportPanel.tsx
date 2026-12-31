@@ -3,6 +3,7 @@ import type { ExportSlide } from '@/features/export/pptxGenerator'
 import { filenameFor } from '@/features/export/filename'
 import type { Teaching } from '@/features/library/types'
 import { formatTimecode } from '@/features/slides/timing'
+import { applyCutsToSlides, resolveAudioCuts, type MiddleCutInput } from './audioCuts'
 import { buildVideoTimeline } from './videoTimeline'
 import type { VideoExportProgress } from './videoGenerator'
 
@@ -29,6 +30,9 @@ export function VideoExportPanel({
   const [exportError, setExportError] = useState('')
   const [success, setSuccess] = useState('')
   const [progress, setProgress] = useState<VideoExportProgress | null>(null)
+  const [trimStart, setTrimStart] = useState('')
+  const [trimEnd, setTrimEnd] = useState('')
+  const [middleCuts, setMiddleCuts] = useState<MiddleCutInput[]>([])
 
   useEffect(() => {
     if (!audioFile) return
@@ -65,26 +69,44 @@ export function VideoExportPanel({
     }
   }, [audioFile])
 
+  const cutResult = useMemo(
+    () => audioFile && audioDuration !== null
+      ? resolveAudioCuts({ trimStart, trimEnd, middle: middleCuts }, audioDuration)
+      : null,
+    [audioFile, audioDuration, trimStart, trimEnd, middleCuts],
+  )
+  const cutsActive = Boolean(includeAudio && cutResult && !cutResult.error && cutResult.cuts.length > 0)
+  const cutSlides = useMemo(
+    () => cutsActive && cutResult ? applyCutsToSlides(slides, cutResult.cuts) : { slides, adjustedCount: 0 },
+    [cutsActive, cutResult, slides],
+  )
+  const effectiveSlides = cutSlides.slides
+
   const timelineResult = useMemo(() => {
     try {
-      return { timeline: buildVideoTimeline(slides), error: '' }
+      return { timeline: buildVideoTimeline(effectiveSlides), error: '' }
     } catch (error) {
       return {
         timeline: null,
         error: error instanceof Error ? error.message : 'No se pudo validar la línea de tiempo.',
       }
     }
-  }, [slides])
+  }, [effectiveSlides])
 
+  const effectiveAudioDuration = cutsActive && cutResult ? cutResult.keptDurationSeconds : audioDuration
   const audioTooShort = Boolean(
     includeAudio &&
-      audioDuration !== null &&
+      effectiveAudioDuration !== null &&
       timelineResult?.timeline?.hasMarkers &&
-      audioDuration + 0.05 < timelineResult.timeline.markedDurationSeconds,
+      effectiveAudioDuration + 0.05 < timelineResult.timeline.markedDurationSeconds,
   )
-  const audioLengthError = audioTooShort && timelineResult?.timeline && audioDuration !== null
-    ? `El audio dura ${formatTimecode(Math.round(audioDuration))}, pero la última marca indica ${formatTimecode(timelineResult.timeline.markedDurationSeconds)}. Selecciona un audio más largo o desactiva la pista de audio.`
+  const audioLengthError = audioTooShort && timelineResult?.timeline && effectiveAudioDuration !== null
+    ? `El audio ${cutsActive ? 'recortado ' : ''}dura ${formatTimecode(Math.round(effectiveAudioDuration))}, pero la última marca indica ${formatTimecode(timelineResult.timeline.markedDurationSeconds)}. Selecciona un audio más largo o desactiva la pista de audio.`
     : ''
+
+  function updateMiddleCut(id: string, field: 'from' | 'to', value: string) {
+    setMiddleCuts((current) => current.map((cut) => (cut.id === id ? { ...cut, [field]: value } : cut)))
+  }
 
   function selectAudio(file: File | undefined) {
     setExportError('')
@@ -92,6 +114,9 @@ export function VideoExportPanel({
     setProgress(null)
     setAudioDuration(null)
     setAudioError('')
+    setTrimStart('')
+    setTrimEnd('')
+    setMiddleCuts([])
     if (!file) {
       onAudioFileChange(null)
       setIncludeAudio(false)
@@ -109,9 +134,44 @@ export function VideoExportPanel({
     setIncludeAudio(true)
   }
 
+  function downloadBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  async function exportAudio() {
+    if (!audioFile || busy || audioError || !cutResult || cutResult.error) return
+    setExportError('')
+    setSuccess('')
+    setProgress({ progress: 0, message: 'Preparando el audio…' })
+    onBusyChange(true)
+
+    try {
+      const { exportEditedAudio } = await import('./videoGenerator')
+      const audio = await exportEditedAudio(
+        audioFile,
+        cutResult.cuts.length > 0 ? cutResult.keptRanges : null,
+        setProgress,
+      )
+      downloadBlob(audio, filenameFor(teaching.title, 'mp3', ' (audio)'))
+      setSuccess(`Audio MP3 descargado (${formatTimecode(Math.round(cutResult.keptDurationSeconds))}).`)
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'No se pudo generar el audio.')
+    } finally {
+      onBusyChange(false)
+    }
+  }
+
   async function exportVideo() {
     if (!timelineResult?.timeline || busy) return
     if (includeAudio && (!audioFile || audioDuration === null || audioError || audioLengthError)) return
+    if (includeAudio && cutResult?.error) return
     const shouldIncludeAudio = includeAudio && audioFile !== null
     setExportError('')
     setSuccess('')
@@ -125,16 +185,10 @@ export function VideoExportPanel({
         timelineResult.timeline,
         audioFile,
         shouldIncludeAudio,
+        cutsActive && cutResult ? cutResult.keptRanges : null,
         setProgress,
       )
-      const url = URL.createObjectURL(video)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = filenameFor(teaching.title, 'mp4')
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      downloadBlob(video, filenameFor(teaching.title, 'mp4'))
       setSuccess(
         `Video MP4 descargado${shouldIncludeAudio ? '' : ' sin audio'} (${formatTimecode(Math.round(timelineResult.timeline.totalDurationSeconds))}).`,
       )
@@ -148,7 +202,7 @@ export function VideoExportPanel({
   const canExport = Boolean(
     timelineResult?.timeline &&
       !busy &&
-      (!includeAudio || (audioFile && audioDuration !== null && !audioError && !audioLengthError)),
+      (!includeAudio || (audioFile && audioDuration !== null && !audioError && !audioLengthError && !cutResult?.error)),
   )
 
   return (
@@ -156,7 +210,7 @@ export function VideoExportPanel({
       <div>
         <p className="text-sm font-semibold text-blue-700">Video sincronizado</p>
         <h2 className="mt-1 text-xl font-bold text-slate-950">Crear video MP4</h2>
-        <p className="mt-2 text-sm text-slate-500">Sincroniza con las marcas del editor. Las diapositivas sin marca duran 5 segundos.</p>
+        <p className="mt-2 text-sm text-slate-500">Sincroniza con las marcas del editor. Las diapositivas sin marca duran 3 segundos.</p>
       </div>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
@@ -201,6 +255,110 @@ export function VideoExportPanel({
             <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{audioLengthError}</p>
           )}
 
+          {audioFile && audioDuration !== null && (
+            <fieldset disabled={busy} className="mt-4 rounded-xl border border-slate-200 p-4">
+              <legend className="px-2 text-sm font-semibold text-slate-800">Recortar audio</legend>
+              <p className="text-xs text-slate-500">
+                Usa los tiempos del audio original: las marcas de las diapositivas se recalculan solas
+                al quitar partes. Escribe segundos (<code>15</code>) o mm:ss (<code>05:30</code>).
+              </p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <label className="block text-sm text-slate-700">
+                  <span className="mb-1 block font-medium">Quitar al inicio</span>
+                  <input
+                    value={trimStart}
+                    onChange={(event) => setTrimStart(event.currentTarget.value)}
+                    placeholder="Ej.: 5"
+                    inputMode="numeric"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                  />
+                </label>
+                <label className="block text-sm text-slate-700">
+                  <span className="mb-1 block font-medium">Quitar al final</span>
+                  <input
+                    value={trimEnd}
+                    onChange={(event) => setTrimEnd(event.currentTarget.value)}
+                    placeholder="Ej.: 15"
+                    inputMode="numeric"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                  />
+                </label>
+              </div>
+
+              {middleCuts.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {middleCuts.map((cut, index) => (
+                    <div key={cut.id} className="flex items-end gap-2">
+                      <label className="block flex-1 text-sm text-slate-700">
+                        <span className="mb-1 block font-medium">Quitar desde</span>
+                        <input
+                          value={cut.from}
+                          onChange={(event) => updateMiddleCut(cut.id, 'from', event.currentTarget.value)}
+                          placeholder="05:30"
+                          aria-label={`Recorte ${index + 1}: desde`}
+                          className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                      </label>
+                      <label className="block flex-1 text-sm text-slate-700">
+                        <span className="mb-1 block font-medium">Hasta</span>
+                        <input
+                          value={cut.to}
+                          onChange={(event) => updateMiddleCut(cut.id, 'to', event.currentTarget.value)}
+                          placeholder="05:37"
+                          aria-label={`Recorte ${index + 1}: hasta`}
+                          className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setMiddleCuts((current) => current.filter((item) => item.id !== cut.id))}
+                        className="h-9 rounded-lg px-3 text-sm font-semibold text-red-700 hover:bg-red-50"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setMiddleCuts((current) => [...current, { id: crypto.randomUUID(), from: '', to: '' }])}
+                className="mt-3 rounded-lg bg-blue-50 px-3 py-1.5 text-sm font-semibold text-blue-700 hover:bg-blue-100"
+              >
+                + Quitar un tramo del medio
+              </button>
+
+              {cutResult?.error && (
+                <p role="alert" className="mt-3 text-sm text-red-700">{cutResult.error}</p>
+              )}
+              {cutResult && !cutResult.error && cutResult.cuts.length > 0 && (
+                <div className="mt-3 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+                  <p>
+                    Se quitan {formatTimecode(Math.round(cutResult.removedSeconds))} · audio resultante{' '}
+                    {formatTimecode(Math.round(cutResult.keptDurationSeconds))}
+                    {!includeAudio && ' (activa «Incluir audio en el MP4» para aplicarlo)'}
+                  </p>
+                  {cutSlides.adjustedCount > 0 && (
+                    <p className="mt-1 text-amber-700">
+                      {cutSlides.adjustedCount} marca(s) quedaban dentro de un recorte y se separaron 1 segundo.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void exportAudio()}
+                disabled={busy || Boolean(audioError) || Boolean(cutResult?.error)}
+                className="mt-3 flex h-10 w-full items-center justify-center rounded-xl border border-blue-700 px-4 text-sm font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy ? 'Procesando…' : 'Descargar solo el audio (MP3)'}
+              </button>
+            </fieldset>
+          )}
+
           {timelineResult?.timeline && (
             <div className="mt-4 rounded-xl bg-slate-50 p-4 text-sm">
               <p className="font-semibold text-slate-800">
@@ -210,7 +368,7 @@ export function VideoExportPanel({
               <p className="mt-1 text-xs text-slate-500">
                 {timelineResult.timeline.hasMarkers
                   ? `Última marca de audio: ${formatTimecode(timelineResult.timeline.markedDurationSeconds)}`
-                  : '5 segundos por diapositiva'}
+                  : '3 segundos por diapositiva'}
               </p>
             </div>
           )}

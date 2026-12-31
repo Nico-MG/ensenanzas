@@ -41,7 +41,7 @@ pulsa **Marcar diapositiva actual** para asignar el segundo que está sonando. E
 archivo queda disponible en Exportación durante la sesión actual; no se guarda
 al cerrar o recargar la aplicación.
 
-Las diapositivas sin tiempo se muestran cinco segundos al inicio o al cierre.
+Las diapositivas sin tiempo se muestran tres segundos al inicio o al cierre.
 Los tiempos importados se conservan en la enseñanza y se muestran en el editor
 y en las notas del PowerPoint.
 
@@ -49,17 +49,27 @@ Desde **Exportación**, puedes crear un video MP4 con o sin audio. Las
 marcas deben estar en orden y empezar en `00:00`; cada diapositiva marcada se
 muestra hasta la siguiente marca. La última marca señala el final del tramo
 sincronizado e inicia el cierre: esa diapositiva y las siguientes se muestran
-cinco segundos cada una. Al exportar sin incluir audio, las diapositivas
-iniciales sin marca duran cinco segundos. Al incluir audio, esas diapositivas
+tres segundos cada una. Al exportar sin incluir audio, las diapositivas
+iniciales sin marca duran tres segundos. Al incluir audio, esas diapositivas
 se muestran en silencio y el audio comienza cuando aparece la primera
 diapositiva marcada en `00:00`. Las marcas posteriores cambian la diapositiva
 en el mismo segundo de la pista de audio. Se admiten archivos MP3, WAV, M4A
 o MPEG (`.mpeg`, `.mpg` o
 `.mp2`); el audio se recorta hasta la última marca y puedes elegir si incluirlo
-en el MP4. Ajusta las marcas de las continuaciones en el editor para que no
-repitan el tiempo de la diapositiva anterior.
+en el MP4. Cuando un contenido largo se divide en continuaciones, estas
+reparten automáticamente el tiempo entre su marca y la siguiente (según la
+cantidad de contenido); puedes ajustar sus marcas en el editor.
 Por ejemplo, la marca `01:30` del audio cambia la diapositiva en `01:30` del
 video cuando se incluye el audio.
+
+Antes de exportar, la sección **Recortar audio** permite quitar los primeros o
+últimos segundos y tramos del medio (por ejemplo `05:30` a `05:37`). Los tiempos
+se escriben respecto al audio original y las marcas de las diapositivas se
+recalculan solas, sin tocarlas en el editor. Si una marca queda dentro de un
+tramo eliminado, pasa al punto del corte (separándola 1 segundo de la anterior si
+coinciden). Los recortes se aplican solo al MP4 con audio y se reinician al
+cambiar el archivo. El botón **Descargar solo el audio (MP3)** de esa sección
+exporta el audio con los recortes aplicados, sin crear el video.
 
 Al escribir una referencia como `Juan 3:16` en el editor, aparece una sugerencia
 con el texto RVR1960. Al seleccionarla, la referencia se reemplaza por la cita

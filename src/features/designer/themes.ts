@@ -8,6 +8,10 @@ export interface PresentationTheme {
   textColor: string
   accentColor: string
   fontFamily: string
+  coverBackground?: string
+  closingCoverBackground?: string
+  questionAnswerBackground?: string
+  questionAnswerFontFamily?: string
   decoration: 'plain' | 'side-stripe' | 'corner-orbs' | 'corner-bars' | 'frame' | 'blue-gradient'
 }
 
@@ -122,20 +126,34 @@ export const themes: PresentationTheme[] = [
   },
   {
     id: 'claves-celestes',
-    name: 'Claves celestes',
-    description: 'Degradado azul, títulos blancos y paneles celestes para enseñanzas bíblicas.',
-    background: '#2385A8',
-    surface: '#C6E5F0',
+    name: 'Clase Hijos de Dios',
+    description: 'Azul intenso, citas doradas y portadas inspiradas en la presentación de referencia.',
+    background: '#080ABF',
+    coverBackground: '#080ABF',
+    closingCoverBackground: '#142355',
+    questionAnswerBackground: '#FEFEFE',
+    questionAnswerFontFamily: 'Arial, sans-serif',
+    surface: '#FEFEFE',
     titleColor: '#FFFFFF',
-    textColor: '#101820',
-    accentColor: '#FFFFFF',
-    fontFamily: 'Arial, sans-serif',
-    decoration: 'blue-gradient',
+    textColor: '#000000',
+    accentColor: '#FFDE59',
+    fontFamily: 'Lucida Sans, sans-serif',
+    decoration: 'plain',
   },
 ]
 
 export function getTheme(themeId: string): PresentationTheme {
   return themes.find((theme) => theme.id === themeId) ?? themes[0]
+}
+
+export function resolveSlideBackground(
+  background: string | undefined,
+  _themeBackground: string,
+  globalBackground: string,
+): string {
+  return background && /^#[\da-f]{6}$/i.test(background)
+    ? background
+    : globalBackground
 }
 
 export function getThemeBackgroundStyle(

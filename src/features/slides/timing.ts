@@ -1,4 +1,4 @@
-export const DEFAULT_UNTIMED_SLIDE_SECONDS = 5
+export const DEFAULT_UNTIMED_SLIDE_SECONDS = 3
 
 export function formatTimecode(seconds: number): string {
   const minutes = Math.floor(seconds / 60)

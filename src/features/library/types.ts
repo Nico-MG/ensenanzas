@@ -16,15 +16,66 @@ export interface SlideCustomization {
   layout?: SlideLayout
 }
 
+export interface DesignerTextAppearance {
+  fontFamily: string
+  fontSize: number
+  color: string
+  bold: boolean
+  italic: boolean
+}
+
+export interface DesignerGlobalStyles {
+  fontFamily: string
+  background: string
+}
+
+export interface DesignerTextStyles {
+  global: DesignerGlobalStyles
+  backgrounds: {
+    cover: string
+    closingCover: string
+    questionAnswer: string
+  }
+  cover: DesignerTextAppearance
+  presentationHeader: DesignerTextAppearance
+  content: {
+    verse: DesignerTextAppearance
+    emphasis: DesignerTextAppearance
+    body: DesignerTextAppearance & { backgroundTransparency: number }
+  }
+  questionAnswer: {
+    heading: DesignerTextAppearance
+    question: DesignerTextAppearance
+    answer: DesignerTextAppearance
+  }
+}
+
+export type DesignerTextStyleOverrides = {
+  global?: Partial<DesignerGlobalStyles>
+  backgrounds?: Partial<DesignerTextStyles['backgrounds']>
+  cover?: Partial<DesignerTextAppearance>
+  presentationHeader?: Partial<DesignerTextAppearance>
+  content?: {
+    verse?: Partial<DesignerTextAppearance>
+    emphasis?: Partial<DesignerTextAppearance>
+    body?: Partial<DesignerTextAppearance & { backgroundTransparency: number }>
+  }
+  questionAnswer?: {
+    heading?: Partial<DesignerTextAppearance>
+    question?: Partial<DesignerTextAppearance>
+    answer?: Partial<DesignerTextAppearance>
+  }
+}
+
 export interface Teaching {
   id: string
   title: string
   content: string
   themeId: string
   slideCustomizations: Record<string, SlideCustomization>
+  designerTextStyles?: DesignerTextStyleOverrides
   presentationHeader?: string
   slideStartTimes?: Record<string, number | null>
-  includeAllSlideText?: boolean
   importedSlideImageKeys?: string[]
   importedSlideSize?: { width: number; height: number }
   bibleReferences: BibleReference[]
