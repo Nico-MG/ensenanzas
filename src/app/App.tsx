@@ -4,6 +4,7 @@ import { loadTeachings, saveTeachings } from '@/features/library/storage'
 import type { Teaching } from '@/features/library/types'
 import { EditorScreen } from '@/features/editor/EditorScreen'
 import { DesignerScreen } from '@/features/designer/DesignerScreen'
+import type { DesignerTextStyles } from '@/features/library/types'
 import { ExportScreen } from '@/features/export/ExportScreen'
 import { importTimedTeachingDocx } from '@/features/library/docxImporter'
 import { deleteImportedSlideImages } from '@/features/library/importedSlideImages'
@@ -61,7 +62,7 @@ function App() {
       id: createId(),
       title,
       content: '',
-      themeId: 'azul',
+      themeId: 'claves-celestes',
       slideCustomizations: {},
       bibleReferences: [],
       createdAt: now,
@@ -88,12 +89,11 @@ function App() {
       id: teachingId,
       title: title || 'Enseñanza importada',
       content: 'content' in imported ? imported.content : '',
-      themeId: 'azul',
+      themeId: extension === 'docx' ? 'claves-celestes' : 'azul',
       slideCustomizations: {},
       ...('presentationHeader' in imported ? {
         presentationHeader: imported.presentationHeader,
         slideStartTimes: imported.slideStartTimes,
-        includeAllSlideText: true,
       } : {
         importedSlideImageKeys: imported.slideImageKeys,
         importedSlideSize: imported.slideSize,
@@ -155,6 +155,11 @@ function App() {
   function changeActiveTeachingTheme(themeId: string) {
     if (!activeTeaching) return
     updateTeaching(activeTeaching.id, { themeId, updatedAt: new Date().toISOString() })
+  }
+
+  function changeActiveTeachingTextStyles(designerTextStyles: DesignerTextStyles) {
+    if (!activeTeaching) return
+    updateTeaching(activeTeaching.id, { designerTextStyles, updatedAt: new Date().toISOString() })
   }
 
   const activeTeaching =
@@ -238,6 +243,7 @@ function App() {
             activeTeaching={activeTeaching}
             onSelectTeaching={(teaching) => setActiveTeachingId(teaching.id)}
             onThemeChange={changeActiveTeachingTheme}
+            onDesignerTextStylesChange={changeActiveTeachingTextStyles}
             onBack={() => navigate('library')}
           />
         )}

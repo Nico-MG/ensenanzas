@@ -1,10 +1,23 @@
 import Image from '@tiptap/extension-image'
+import { Mark, mergeAttributes } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Teaching } from '@/features/library/types'
 import type { SlideCustomization, SlideLayout } from '@/features/library/types'
-import { getTheme, getThemeBackgroundStyle } from '@/features/designer/themes'
+import { getTheme, getThemeBackgroundStyle, resolveSlideBackground } from '@/features/designer/themes'
+import {
+  type DesignerTextCssVariables,
+  getDesignerTextStyles,
+  getCoverTextAppearance,
+  getCoverTextPosition,
+  getCoverTextRole,
+  getEmphasisCssVariables,
+  getDesignerSlideBackground,
+  getTextStyle,
+  getTextStyleCategory,
+  getTextStyleScale,
+} from '@/features/designer/textStyles'
 import { BiblePanel } from '@/features/bible/BiblePanel'
 import { createBibleReferenceSuggestion } from '@/features/bible/referenceSuggestion'
 import { formatBibleReferenceHtml } from '@/features/bible/referenceFormatter'
@@ -43,6 +56,16 @@ const slideLayouts: Array<{ value: SlideLayout; label: string }> = [
   { value: 'verse', label: 'Cita bíblica destacada' },
   { value: 'question-answer', label: 'Preguntas y respuestas' },
 ]
+
+const BibleVerse = Mark.create({
+  name: 'bibleVerse',
+  parseHTML() {
+    return [{ tag: 'span[data-bible-verse="true"]' }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['span', mergeAttributes(HTMLAttributes, { 'data-bible-verse': 'true' }), 0]
+  },
+})
 
 function ToolButton({ label, active, onClick }: ToolButtonProps) {
   return (
@@ -136,7 +159,7 @@ export function EditorScreen({
     [teaching.id],
   )
   const editorExtensions = useMemo(
-    () => [StarterKit, Image, bibleReferenceSuggestion],
+    () => [StarterKit, Image, BibleVerse, bibleReferenceSuggestion],
     [bibleReferenceSuggestion],
   )
 
@@ -167,16 +190,16 @@ export function EditorScreen({
       title: teaching.title,
       content: teaching.content,
       slideCustomizations: teaching.slideCustomizations,
+      presentationHeader: teaching.presentationHeader,
       slideStartTimes: teaching.slideStartTimes,
-      includeAllSlideText: teaching.includeAllSlideText,
       importedSlideImageKeys: teaching.importedSlideImageKeys,
     }),
     [
       teaching.content,
       teaching.title,
       teaching.slideCustomizations,
+      teaching.presentationHeader,
       teaching.slideStartTimes,
-      teaching.includeAllSlideText,
       teaching.importedSlideImageKeys,
     ],
   )
@@ -199,9 +222,10 @@ export function EditorScreen({
   const activeSlide = slides[safeSlideIndex] ?? slides[0]
   const importedSlideImage = useImportedSlideImage(activeSlide?.imageAssetKey)
   const theme = getTheme(teaching.themeId ?? 'azul')
+  const designerTextStyles = getDesignerTextStyles(theme, teaching.designerTextStyles)
   const slideCustomizations = teaching.slideCustomizations ?? {}
   const sourceCustomization: SlideCustomization = slideCustomizations[activeSlide.sourceId] ?? {
-    background: theme.background,
+    background: getDesignerSlideBackground(designerTextStyles, activeSlide),
     fontScale: 1,
     alignment: 'left',
   }
@@ -381,6 +405,11 @@ export function EditorScreen({
               <span className="mx-1 h-5 w-px bg-slate-200" />
               <ToolButton label="1." active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()} />
               <ToolButton label="•" active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()} />
+              <ToolButton
+                label="Cita bíblica"
+                active={editor.isActive('bibleVerse')}
+                onClick={() => editor.chain().focus().toggleMark('bibleVerse').run()}
+              />
               <ToolButton label="“”" active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()} />
               <ToolButton label="—" onClick={() => editor.chain().focus().setHorizontalRule().run()} />
               <ToolButton label="IMG" onClick={addImage} />
@@ -473,6 +502,7 @@ export function EditorScreen({
                 slide={activeSlide}
                 theme={theme}
                 customization={slideCustomization}
+                designerTextStyles={designerTextStyles}
                 importedImageUrl={importedSlideImage.url}
                 importedImageError={importedSlideImage.error}
               />
@@ -581,12 +611,14 @@ function SlidePreview({
   slide,
   theme,
   customization,
+  designerTextStyles,
   importedImageUrl,
   importedImageError,
 }: {
   slide: ExportSlide
   theme: ReturnType<typeof getTheme>
   customization: SlideCustomization
+  designerTextStyles: ReturnType<typeof getDesignerTextStyles>
   importedImageUrl?: string
   importedImageError?: string
 }) {
@@ -600,6 +632,11 @@ function SlidePreview({
   }
 
   const firstTextBlock = slide.blocks.findIndex((block) => block.kind === 'text')
+  const coverTitleBlock = slide.isCover
+    ? slide.blocks.findIndex((block) => block.kind === 'text'
+      && !/^logo$/i.test(`${block.prefix}${block.html.replace(/<[^>]+>/g, ' ')}`.trim())
+      && !/bienvenidos|dios\s+les\s+bendiga/i.test(`${block.prefix}${block.html.replace(/<[^>]+>/g, ' ')}`))
+    : -1
   const usesColumns = slide.layout === 'text-left-quotes-right'
     || slide.layout === 'quotes-left-text-right'
     || slide.layout === 'two-columns'
@@ -615,57 +652,122 @@ function SlidePreview({
     const plainText = `${block.prefix}${block.html.replace(/<[^>]+>/g, ' ')}`
       .replace(/\s+/g, ' ')
       .trim()
+    if (slide.isCover) {
+      const role = getCoverTextRole(plainText, index === coverTitleBlock)
+      const appearance = getCoverTextAppearance(designerTextStyles.cover, plainText, role === 'title')
+      return (
+        <div
+          key={index}
+          className="designer-text"
+          style={{
+            ...getCoverTextPosition(role),
+            fontFamily: appearance.fontFamily,
+            fontSize: role === 'logo'
+              ? '0.2em'
+              : `${appearance.fontSize * slide.fontScale * 0.10417}cqw`,
+            color: appearance.color,
+            fontWeight: appearance.bold ? 700 : 400,
+            fontStyle: appearance.italic ? 'italic' : 'normal',
+            ...(role === 'logo' ? { borderColor: appearance.color } : {}),
+          }}
+        >
+          <span dangerouslySetInnerHTML={{ __html: block.html }} />
+        </div>
+      )
+    }
     const isQuestion = slide.layout === 'question-answer'
       && (/^\d+[.)]\s/.test(plainText) || plainText.includes('¿') || plainText.includes('?'))
-    const isAnswer = slide.layout === 'question-answer' && /^respuesta\s*:/i.test(plainText)
     const isCard = isConceptHeading || isHighlighted || isVerseCard || isQuestion
     const centeredCard = isConceptHeading || isHighlighted || isVerseCard
-    const blockFontSize = (block.fontSize ?? 21 * (block.quoted ? 0.94 : 1) * customization.fontScale)
-      * (isVerseCard ? 1.08 : 1)
+    const category = getTextStyleCategory(slide.layout, block)
+    const baseAppearance = category ? getTextStyle(designerTextStyles, category) : designerTextStyles.content.body
+    const appearance = baseAppearance
+    const emphasisAppearance = category === 'body' ? designerTextStyles.content.emphasis : appearance
+    const appearanceScale = getTextStyleScale(block, slide.fontScale, slide.fitScale)
+    const blockFontSize = appearance.fontSize * appearanceScale
+    const backgroundTransparency = designerTextStyles.content.body.backgroundTransparency
+    const blockStyle: DesignerTextCssVariables = {
+      fontSize: `${blockFontSize * 0.10417}cqw`,
+      fontFamily: appearance.fontFamily,
+      color: appearance.color,
+      fontWeight: appearance.bold ? 700 : 400,
+      fontStyle: appearance.italic ? 'italic' : 'normal',
+      ...getEmphasisCssVariables(
+        emphasisAppearance,
+        `${emphasisAppearance.fontSize * appearanceScale * 0.10417}cqw`,
+      ),
+      ...(block.quoted && !isVerseCard ? { borderColor: theme.accentColor } : {}),
+      ...(isCard ? {
+        backgroundColor: theme.surface,
+        padding: '1.4% 2%',
+        textAlign: slide.isCover || centeredCard ? 'center' : customization.alignment,
+      } : category === 'body' ? {
+        backgroundColor: `rgba(255, 255, 255, ${(100 - backgroundTransparency) / 100})`,
+        padding: '1% 1.5%',
+      } : {}),
+      ...(isHighlighted || isConceptHeading ? { fontWeight: 700 } : {}),
+      ...(isVerseCard ? { fontStyle: 'italic' } : {}),
+    }
 
     return (
       <div
         key={index}
-        className={`preview-block ${block.quoted && !isVerseCard
-          ? 'border-l-2 pl-[2%] italic'
-          : isAnswer
-            ? 'border-l-2 pl-[2%]'
-            : ''}`}
-        style={{
-          fontSize: `${blockFontSize * 0.10417}cqw`,
-          ...((block.quoted && !isVerseCard) || isAnswer ? { borderColor: theme.accentColor } : {}),
-          ...(isCard ? {
-            backgroundColor: theme.surface,
-            padding: '1.4% 2%',
-            textAlign: centeredCard ? 'center' : customization.alignment,
-          } : {}),
-          ...(isHighlighted || isConceptHeading || isQuestion ? { fontWeight: 700 } : {}),
-          ...(isVerseCard ? { fontStyle: 'italic' } : {}),
-        }}
+        className={`preview-block ${block.quoted && !isVerseCard ? 'border-l-2 pl-[2%] italic' : ''}`}
+        style={blockStyle}
       >
         {block.prefix && <span>{block.prefix}</span>}
-        <div dangerouslySetInnerHTML={{ __html: block.html }} />
+        <div className="designer-text" dangerouslySetInnerHTML={{ __html: block.html }} />
       </div>
     )
   }
 
   return (
     <div
-      className="flex h-full flex-col overflow-hidden p-[7%]"
+      className="relative flex h-full flex-col overflow-hidden p-[7%]"
       style={{
-        ...getThemeBackgroundStyle(theme, customization.background),
+      ...getThemeBackgroundStyle(
+        theme,
+        resolveSlideBackground(
+          customization.background,
+          theme.background,
+          getDesignerSlideBackground(designerTextStyles, slide),
+        ),
+      ),
+        padding: slide.isCover ? 0 : undefined,
         color: theme.textColor,
-        fontFamily: theme.fontFamily,
+      fontFamily: designerTextStyles.global.fontFamily,
         textAlign: customization.alignment,
         containerType: 'inline-size',
       }}
     >
-      {slide.showTitle && (
+    {slide.presentationHeader && slide.layout !== 'question-answer' && (
+      <p
+        style={{
+          position: 'absolute',
+          top: '2%',
+          right: '5%',
+          maxWidth: '55%',
+          overflow: 'hidden',
+          color: designerTextStyles.presentationHeader.color,
+          fontFamily: designerTextStyles.presentationHeader.fontFamily,
+          fontSize: `${designerTextStyles.presentationHeader.fontSize * 0.10417}cqw`,
+          fontWeight: designerTextStyles.presentationHeader.bold ? 700 : 400,
+          textAlign: 'right',
+          whiteSpace: 'nowrap',
+          textOverflow: 'ellipsis',
+        }}
+      >
+        {slide.presentationHeader}
+      </p>
+    )}
+      {slide.showTitle && !slide.isCover && (
         <h2
           className={`font-bold leading-tight ${slide.kind === 'title' ? 'mt-[12%]' : ''}`}
           style={{
-            color: theme.titleColor,
-            fontSize: `${(slide.kind === 'title' ? 34 : 28) * 0.10417 * customization.fontScale}cqw`,
+            color: slide.kind === 'title' ? designerTextStyles.cover.color : theme.titleColor,
+            fontFamily: slide.kind === 'title' ? designerTextStyles.cover.fontFamily : designerTextStyles.global.fontFamily,
+            fontWeight: slide.kind === 'title' ? (designerTextStyles.cover.bold ? 700 : 400) : 700,
+            fontSize: `${(slide.kind === 'title' ? designerTextStyles.cover.fontSize : 28) * 0.10417 * slide.fontScale}cqw`,
           }}
         >
           {slide.title}
@@ -673,7 +775,9 @@ function SlidePreview({
       )}
       {slide.blocks.length > 0 && (
         !usesColumns ? (
-          <div className="mt-[5%] space-y-[2%] leading-relaxed">
+          <div className={slide.isCover
+            ? 'relative flex min-h-0 flex-1 flex-col leading-relaxed'
+            : 'mt-[5%] space-y-[2%] leading-relaxed'}>
             {slide.blocks.map(renderBlock)}
           </div>
         ) : (

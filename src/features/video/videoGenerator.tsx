@@ -8,10 +8,14 @@ import { getTheme } from '@/features/designer/themes'
 import type { Teaching } from '@/features/library/types'
 import { getImportedSlideImage } from '@/features/library/importedSlideImages'
 import { VideoSlide } from './VideoSlide'
+import type { AudioRange } from './audioCuts'
 import type { VideoTimeline } from './videoTimeline'
 
 const VIDEO_WIDTH = 1280
 const VIDEO_HEIGHT = 720
+// Slides are laid out at 1280x720 and rasterized at 1.5x for a Full HD video.
+const OUTPUT_WIDTH = 1920
+const OUTPUT_HEIGHT = 1080
 const VIDEO_FRAME_RATE = 1
 
 export interface VideoExportProgress {
@@ -47,11 +51,102 @@ function secondsForFFmpeg(seconds: number): string {
   return seconds.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
 }
 
+// Builds the filter graph that keeps only the given ranges of the source audio
+// and joins them, producing the [cut] stream.
+function buildKeptAudioGraph(keepRanges: AudioRange[] | null, input = '[1:a]'): string {
+  if (!keepRanges || keepRanges.length === 0) return `${input}anull[cut]`
+  const trims = keepRanges.map(
+    (range, index) =>
+      `[src${index}]atrim=start=${secondsForFFmpeg(range.startSeconds)}:end=${secondsForFFmpeg(range.endSeconds)},asetpts=PTS-STARTPTS[part${index}]`,
+  )
+  const split = keepRanges.length === 1
+    ? `${input}anull[src0]`
+    : `${input}asplit=${keepRanges.length}${keepRanges.map((_, index) => `[src${index}]`).join('')}`
+  const join = `${keepRanges.map((_, index) => `[part${index}]`).join('')}concat=n=${keepRanges.length}:v=0:a=1[cut]`
+  return [split, ...trims, join].join(';')
+}
+
+export async function exportEditedAudio(
+  audioFile: File,
+  keepRanges: AudioRange[] | null,
+  onProgress: (progress: VideoExportProgress) => void,
+): Promise<Blob> {
+  const extension = audioExtension(audioFile)
+  onProgress({ progress: 0.05, message: 'Preparando el codificador local…' })
+  const encoder = await getFFmpeg()
+  const workDirectory = `/audio-${crypto.randomUUID()}`
+  const inputPath = `${workDirectory}/input.${extension}`
+  const outputPath = `${workDirectory}/output.mp3`
+  let directoryCreated = false
+  let lastEncoderMessage = ''
+  const progressListener = ({ progress }: { progress: number }) => {
+    const normalized = Number.isFinite(progress) ? Math.min(1, Math.max(0, progress)) : 0
+    onProgress({ progress: 0.15 + normalized * 0.84, message: `Procesando el audio: ${Math.round(normalized * 100)}%` })
+  }
+  const logListener = ({ message }: { message: string }) => {
+    if (message.trim()) lastEncoderMessage = message.trim()
+  }
+
+  try {
+    await encoder.createDir(workDirectory)
+    directoryCreated = true
+    await encoder.writeFile(inputPath, new Uint8Array(await audioFile.arrayBuffer()))
+    onProgress({ progress: 0.15, message: 'Aplicando los recortes…' })
+
+    encoder.on('progress', progressListener)
+    encoder.on('log', logListener)
+    try {
+      const exitCode = await encoder.exec([
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        inputPath,
+        '-filter_complex',
+        buildKeptAudioGraph(keepRanges, '[0:a]'),
+        '-map',
+        '[cut]',
+        '-c:a',
+        'libmp3lame',
+        '-q:a',
+        '2',
+        outputPath,
+      ])
+      if (exitCode !== 0) {
+        throw new Error(
+          `El codificador terminó con el código ${exitCode}.${lastEncoderMessage ? ` ${lastEncoderMessage}` : ''}`,
+        )
+      }
+    } finally {
+      encoder.off('progress', progressListener)
+      encoder.off('log', logListener)
+    }
+
+    const output = await encoder.readFile(outputPath)
+    if (typeof output === 'string') {
+      throw new Error('El codificador no devolvió un archivo de audio válido.')
+    }
+    onProgress({ progress: 1, message: 'Audio listo para descargar.' })
+    const outputBuffer = new ArrayBuffer(output.byteLength)
+    new Uint8Array(outputBuffer).set(output)
+    return new Blob([outputBuffer], { type: 'audio/mpeg' })
+  } finally {
+    if (directoryCreated) {
+      const entries = await encoder.listDir(workDirectory)
+      for (const entry of entries) {
+        if (!entry.isDir) await encoder.deleteFile(`${workDirectory}/${entry.name}`)
+      }
+      await encoder.deleteDir(workDirectory)
+    }
+  }
+}
+
 export async function exportTeachingAsVideo(
   teaching: Teaching,
   timeline: VideoTimeline,
   audioFile: File | null,
   includeAudio: boolean,
+  audioKeepRanges: AudioRange[] | null,
   onProgress: (progress: VideoExportProgress) => void,
 ): Promise<Blob> {
   if (includeAudio && !audioFile) {
@@ -121,8 +216,8 @@ export async function exportTeachingAsVideo(
           const image = await toBlob(slideElement, {
             width: VIDEO_WIDTH,
             height: VIDEO_HEIGHT,
-            canvasWidth: VIDEO_WIDTH,
-            canvasHeight: VIDEO_HEIGHT,
+            canvasWidth: OUTPUT_WIDTH,
+            canvasHeight: OUTPUT_HEIGHT,
             pixelRatio: 1,
             skipFonts: true,
           })
@@ -187,13 +282,18 @@ export async function exportTeachingAsVideo(
       '-i',
       `${workDirectory}/slides.ffconcat`,
       ...(audioPath && audioFilters
-        ? ['-i', audioPath, '-filter_complex', `[1:a]${audioFilters}[audio]`]
+        ? [
+            '-i',
+            audioPath,
+            '-filter_complex',
+            `${buildKeptAudioGraph(audioKeepRanges)};[cut]${audioFilters}[audio]`,
+          ]
         : []),
       '-map',
       '0:v:0',
       ...(audioPath ? ['-map', '[audio]'] : ['-an']),
       '-vf',
-      `fps=${VIDEO_FRAME_RATE},scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=decrease,pad=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p`,
+      `fps=${VIDEO_FRAME_RATE},scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:force_original_aspect_ratio=decrease,pad=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p`,
       '-fps_mode',
       'cfr',
       '-r',
@@ -203,7 +303,7 @@ export async function exportTeachingAsVideo(
       '-preset',
       'ultrafast',
       '-crf',
-      '25',
+      '18',
       '-threads',
       '1',
       ...(audioPath ? ['-c:a', 'aac', '-b:a', '128k'] : []),

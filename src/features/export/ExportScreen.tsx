@@ -1,6 +1,17 @@
 import { useState } from 'react'
 import type { Teaching } from '@/features/library/types'
-import { getTheme, getThemeBackgroundStyle } from '@/features/designer/themes'
+import { getTheme, getThemeBackgroundStyle, resolveSlideBackground } from '@/features/designer/themes'
+import {
+  getDesignerTextStyles,
+  getCoverTextAppearance,
+  getCoverTextPosition,
+  getCoverTextRole,
+  getEmphasisCssVariables,
+  getDesignerSlideBackground,
+  getTextStyle,
+  getTextStyleCategory,
+  getTextStyleScale,
+} from '@/features/designer/textStyles'
 import { buildExportSlides, exportTeachingAsPptx } from './pptxGenerator'
 import { exportTeachingAsWord } from './wordGenerator'
 import { DEFAULT_UNTIMED_SLIDE_SECONDS, formatTimecode } from '@/features/slides/timing'
@@ -33,6 +44,9 @@ export function ExportScreen({
   const teaching = teachings.find((item) => item.id === selectedId)
   const slides = teaching ? buildExportSlides(teaching) : []
   const theme = teaching ? getTheme(teaching.themeId ?? 'azul') : null
+  const designerTextStyles = theme && teaching
+    ? getDesignerTextStyles(theme, teaching.designerTextStyles)
+    : null
 
   async function exportPresentation() {
     if (!teaching) return
@@ -113,6 +127,11 @@ export function ExportScreen({
                   {slides.map((slide, index) => {
                     const customization = teaching.slideCustomizations?.[slide.sourceId]
                     const firstTextBlock = slide.blocks.findIndex((block) => block.kind === 'text')
+                    const coverTitleBlock = slide.isCover
+                      ? slide.blocks.findIndex((block) => block.kind === 'text'
+                        && !/^logo$/i.test(`${block.prefix}${block.html.replace(/<[^>]+>/g, ' ')}`.trim())
+                        && !/bienvenidos|dios\s+les\s+bendiga/i.test(`${block.prefix}${block.html.replace(/<[^>]+>/g, ' ')}`))
+                      : -1
                     const usesColumns = slide.layout === 'text-left-quotes-right'
                       || slide.layout === 'quotes-left-text-right'
                       || slide.layout === 'two-columns'
@@ -125,23 +144,85 @@ export function ExportScreen({
                       const plainText = block.kind === 'text'
                         ? `${block.prefix}${block.html.replace(/<[^>]+>/g, ' ')}`.replace(/\s+/g, ' ').trim()
                         : ''
+                      if (slide.isCover && block.kind === 'text' && designerTextStyles) {
+                        const role = getCoverTextRole(plainText, blockIndex === coverTitleBlock)
+                        const appearance = getCoverTextAppearance(
+                          designerTextStyles.cover,
+                          plainText,
+                          role === 'title',
+                        )
+                        return (
+                          <div
+                            key={`${block.column ?? 'single'}-${blockIndex}`}
+                            className="designer-text"
+                            style={{
+                              ...getCoverTextPosition(role),
+                              fontFamily: appearance.fontFamily,
+                              fontSize: role === 'logo'
+                                ? '0.2em'
+                                : `${appearance.fontSize * slide.fontScale * 0.55}px`,
+                              color: appearance.color,
+                              fontWeight: appearance.bold ? 700 : 400,
+                              fontStyle: appearance.italic ? 'italic' : 'normal',
+                              ...(role === 'logo' ? { borderColor: appearance.color } : {}),
+                            }}
+                          >
+                            <span dangerouslySetInnerHTML={{ __html: block.html }} />
+                          </div>
+                        )
+                      }
                       const isQuestion = slide.layout === 'question-answer'
                         && (/^\d+[.)]\s/.test(plainText) || plainText.includes('¿') || plainText.includes('?'))
+                      const category = designerTextStyles
+                        ? getTextStyleCategory(slide.layout, block)
+                        : null
+                      const baseAppearance = category && designerTextStyles
+                        ? getTextStyle(designerTextStyles, category)
+                        : designerTextStyles?.content.body
+                      const appearance = baseAppearance
+                      const emphasisAppearance = category === 'body' && designerTextStyles
+                        ? designerTextStyles.content.emphasis
+                        : appearance
+                      const appearanceScale = block.kind === 'text'
+                        ? getTextStyleScale(block, slide.fontScale, slide.fitScale)
+                        : 1
+                      const backgroundTransparency = designerTextStyles?.content.body.backgroundTransparency ?? 90
                       return (
                         <p
                           key={`${block.column ?? 'single'}-${blockIndex}`}
-                          style={isConceptHeading || isHighlighted || isVerseCard || isQuestion
-                            ? {
-                                background: theme.surface,
-                                padding: '4px 6px',
-                                textAlign: isQuestion ? 'left' : 'center',
-                                fontWeight: 700,
-                              }
-                            : undefined}
+                          className="designer-text"
+                          style={{
+                            ...(appearance ? {
+                              fontFamily: appearance.fontFamily,
+                              fontSize: `${appearance.fontSize * appearanceScale * 0.55}px`,
+                              color: appearance.color,
+                              fontWeight: appearance.bold ? 700 : 400,
+                              fontStyle: appearance.italic ? 'italic' : 'normal',
+                            } : {}),
+                            ...(emphasisAppearance ? getEmphasisCssVariables(
+                              emphasisAppearance,
+                              `${emphasisAppearance.fontSize * appearanceScale * 0.55}px`,
+                            ) : {}),
+                            ...(isConceptHeading || isHighlighted || isVerseCard || isQuestion
+                              ? {
+                                  background: theme.surface,
+                                  padding: '4px 6px',
+                                  textAlign: isQuestion ? 'left' : 'center',
+                                  fontWeight: 700,
+                                }
+                              : category === 'body'
+                                ? { background: `rgba(255, 255, 255, ${(100 - backgroundTransparency) / 100})` }
+                                : {}),
+                          }}
                         >
                           {block.kind === 'image'
                             ? `[Imagen${block.alt ? `: ${block.alt}` : ''}]`
-                            : `${block.prefix}${block.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}`}
+                            : (
+                              <>
+                                {block.prefix}
+                                <span dangerouslySetInnerHTML={{ __html: block.html }} />
+                              </>
+                            )}
                         </p>
                       )
                     }
@@ -149,11 +230,21 @@ export function ExportScreen({
                     return (
                       <article key={slide.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
                         <div
-                          className="flex aspect-video flex-col justify-center p-6"
+                          className="relative flex aspect-video flex-col justify-center p-6"
                           style={{
-                            ...getThemeBackgroundStyle(theme, customization?.background ?? theme.background),
-                            color: theme.titleColor,
-                            fontFamily: theme.fontFamily,
+                            ...getThemeBackgroundStyle(
+                              theme,
+                              resolveSlideBackground(
+                                customization?.background,
+                                theme.background,
+                                designerTextStyles
+                                  ? getDesignerSlideBackground(designerTextStyles, slide)
+                                  : theme.background,
+                              ),
+                            ),
+                            padding: slide.isCover ? 0 : undefined,
+                            color: theme.textColor,
+                            fontFamily: designerTextStyles?.global.fontFamily ?? theme.fontFamily,
                             textAlign: customization?.alignment ?? (slide.kind === 'title' ? 'center' : 'left'),
                           }}
                         >
@@ -161,10 +252,50 @@ export function ExportScreen({
                             <ExportSlideImage imageAssetKey={slide.imageAssetKey} />
                           ) : (
                             <>
-                              {slide.showTitle && <h3 className="text-lg font-bold">{slide.title}</h3>}
+                              {slide.presentationHeader && slide.layout !== 'question-answer' && designerTextStyles && (
+                                <p
+                                  style={{
+                                    position: 'absolute',
+                                    top: '3%',
+                                    right: '5%',
+                                    maxWidth: '55%',
+                                    overflow: 'hidden',
+                                    color: designerTextStyles.presentationHeader.color,
+                                    fontFamily: designerTextStyles.presentationHeader.fontFamily,
+                                    fontSize: `${designerTextStyles.presentationHeader.fontSize * 0.55}px`,
+                                    fontWeight: designerTextStyles.presentationHeader.bold ? 700 : 400,
+                                    textAlign: 'right',
+                                    whiteSpace: 'nowrap',
+                                    textOverflow: 'ellipsis',
+                                  }}
+                                >
+                                  {slide.presentationHeader}
+                                </p>
+                              )}
+                              {slide.showTitle && !slide.isCover && (
+                                <h3
+                                  style={slide.kind === 'title' && designerTextStyles
+                                    ? {
+                                        color: designerTextStyles.cover.color,
+                                        fontFamily: designerTextStyles.cover.fontFamily,
+                                        fontSize: `${designerTextStyles.cover.fontSize * slide.fontScale * 0.55}px`,
+                                        fontWeight: designerTextStyles.cover.bold ? 700 : 400,
+                                      }
+                                    : designerTextStyles
+                                      ? { fontFamily: designerTextStyles.global.fontFamily }
+                                      : undefined}
+                                >
+                                  {slide.title}
+                                </h3>
+                              )}
                               {slide.blocks.length > 0 && (
                             !usesColumns ? (
-                              <div className="mt-3 line-clamp-3 text-xs" style={{ color: theme.textColor }}>
+                              <div
+                                className={slide.isCover
+                                  ? 'relative flex flex-1 flex-col text-center'
+                                  : 'mt-3 line-clamp-3 text-xs'}
+                                style={{ color: theme.textColor }}
+                              >
                                 {slide.blocks.map(renderBlock)}
                               </div>
                             ) : (
